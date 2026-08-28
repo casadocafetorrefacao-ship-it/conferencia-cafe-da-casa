@@ -20,7 +20,7 @@ function corsHeaders(origin) {
 
 function cleanParams(url) {
   const allowed = new Set([
-    'acao','chave','pedidoId','itemId','codigoLido','usuario','confirmacaoVisual','observacao'
+    'acao','chave','pedidoId','itemId','codigoLido','usuario','confirmacaoVisual','observacao','leituraId'
   ]);
   const out = new URLSearchParams();
   for (const [key, value] of url.searchParams.entries()) {
@@ -55,14 +55,14 @@ export default {
         upstream = await fetch(APPS_SCRIPT + (query ? '?' + query : ''), {
           method: 'GET',
           redirect: 'follow',
-          headers: { 'User-Agent': 'CafeDaCasa-Conferencia-Worker/2.1' }
+          headers: { 'User-Agent': 'CafeDaCasa-Conferencia-Worker/2.2' }
         });
       } else if (request.method === 'POST') {
         const raw = await request.text();
         let body;
         try {
           const parsed = JSON.parse(raw || '{}');
-          const permitted = ['acao','chave','pedidoId','itemId','codigoLido','usuario','confirmacaoVisual','observacao'];
+          const permitted = ['acao','chave','pedidoId','itemId','codigoLido','usuario','confirmacaoVisual','observacao','leituraId'];
           body = JSON.stringify(Object.fromEntries(
             permitted
               .filter(k => Object.prototype.hasOwnProperty.call(parsed, k))
@@ -77,7 +77,7 @@ export default {
           redirect: 'follow',
           headers: {
             'Content-Type': 'application/json',
-            'User-Agent': 'CafeDaCasa-Conferencia-Worker/2.1'
+            'User-Agent': 'CafeDaCasa-Conferencia-Worker/2.2'
           },
           body
         });
