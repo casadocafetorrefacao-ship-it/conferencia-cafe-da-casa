@@ -10,6 +10,16 @@ Este diretório contém o backend que será ligado à planilha `Beep`.
 - recalcula `QuantidadeConferida` e `StatusItem` em `ITENS_PEDIDO`;
 - recalcula totais e status em `PEDIDOS`;
 - usa `LockService` para reduzir conflito quando dois aparelhos gravarem quase ao mesmo tempo.
+- aceita equivalência por peso: `1×1 kg`, `2×500 g`, `4×250 g` ou combinações que somem exatamente o peso pedido;
+- só aceita a troca de tamanho quando linha, formato e torra são iguais;
+- usa o código interno exclusivo para identificar a variação e a torra sem depender da cor da embalagem;
+- usa `leituraId` para impedir duplicidade quando o celular repete uma requisição após oscilação de conexão.
+
+## Regra de conferência por peso
+
+O item pedido continua sendo a referência comercial, mas a conferência é calculada em gramas. Exemplo: um item Gourmet, grãos, 1 kg, torra média pode ser atendido com dois pacotes Gourmet, grãos, 500 g, torra média. Um pacote de torra clara, escura ou formato moído é rejeitado.
+
+Para substituições de tamanho, use sempre o `Código Interno` em Code 128. O EAN comercial pode ser compartilhado e, nesses casos, não identifica sozinho peso, formato e torra.
 
 ## Configuração necessária
 
@@ -20,6 +30,8 @@ Este diretório contém o backend que será ligado à planilha `Beep`.
    - `API_TOKEN`: uma chave aleatória longa. Não colocar essa chave no GitHub.
 4. Implantar como Web App, executando como o proprietário da planilha.
 5. Guardar a URL `/exec` da implantação.
+
+Depois de alterar `Code.gs`, crie uma nova versão da implantação do Web App. Atualizar somente o arquivo no GitHub não altera automaticamente o Apps Script já publicado.
 
 ## Segurança
 
