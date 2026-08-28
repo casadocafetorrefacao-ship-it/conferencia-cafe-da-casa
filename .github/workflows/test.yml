@@ -1,0 +1,33 @@
+name: Validar conferência
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v6
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Testar regra de peso
+        run: node apps-script/weight-rule.test.js
+
+      - name: Validar sintaxe do backend
+        run: node --check < apps-script/Code.gs
+
+      - name: Validar sintaxe do Worker
+        run: node --check cloudflare-worker.js
+
+      - name: Validar JavaScript da tela de produção
+        run: sed -n '/<script>/,/<\/script>/p' producao.html | sed '1d;$d' | node --check
