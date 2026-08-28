@@ -14,7 +14,7 @@ function doGet(e) {
     const p = (e && e.parameter) || {};
     if (p.code) return concluirOAuthOlist_(p.code);
     const acao = String(p.acao || 'ping').toLowerCase();
-    if (acao === 'ping') return jsonp_(e, {ok:true, servico:'Conferencia Cafe da Casa', versao:'2.1', olistAutorizada:temTokenOlist_()});
+    if (acao === 'ping') return jsonp_(e, {ok:true, servico:'Conferencia Cafe da Casa', versao:'2.2', olistAutorizada:temTokenOlist_()});
     if (acao === 'autorizar') return iniciarOAuthOlist_();
     if (acao === 'status_olist') return jsonp_(e, statusOlist_());
     if (acao === 'danfe') return jsonp_(e, buscarDanfeOlist_(p.chave || ''));
@@ -95,29 +95,63 @@ function sincronizarNotaNaBase_(nota) {
 }
 
 function registrarConferencia_(p) {
-  const pedidoId=String(p.pedidoId||''), itemId=String(p.itemId||''), codigo=String(p.codigoLido||'').trim(), usuario=limparUsuario_(p.usuario||'Não informado'), visual=String(p.confirmacaoVisual||'').toUpperCase()==='SIM';
+  const pedidoId=String(p.pedidoId||''), itemId=String(p.itemId||''), codigo=String(p.codigoLido||'').trim(), usuario=limparUsuario_(p.usuario||'Não informado'), visual=String(p.confirmacaoVisual||'').toUpperCase()==='SIM', leituraId=String(p.leituraId||'').replace(/[^A-Za-z0-9_-]/g,'').slice(0,100);
   if(!pedidoId||!codigo)return {ok:false,erro:'DADOS_INCOMPLETOS'};
   const lock=LockService.getScriptLock(); lock.waitLock(15000);
   try{
-    const ss=getDb_(),shP=requireSheet_(ss,SHEETS.PEDIDOS),shI=requireSheet_(ss,SHEETS.ITENS),shC=requireSheet_(ss,SHEETS.CONFERENCIAS); const pr=findRowByHeaderValue_(shP,'PedidoID',pedidoId); if(!pr)return {ok:false,erro:'PEDIDO_NAO_ENCONTRADO'};
-    let item=null;if(itemId){const ir=findRowByHeaderValue_(shI,'ItemID',itemId);if(!ir)return {ok:false,erro:'ITEM_NAO_ENCONTRADO'};item=rowObject_(shI,ir);if(String(item.PedidoID)!==pedidoId)return {ok:false,erro:'ITEM_FORA_DO_PEDIDO'};}
-    let resultado='NÃO ENCONTRADO',obs=String(p.observacao||''),conhecido=localizarCodigo_(ss,codigo);
-    if(item){if(codigoServeParaSku_(ss,codigo,String(item.SKU||''))){const ped=Number(item.QuantidadePedida||0),atual=contarCorretas_(shC,pedidoId,String(item.ItemID||''));if(atual>=ped){resultado='QUANTIDADE EXCEDIDA';obs=juntarObs_(obs,'Quantidade pedida já atingida.');}else{resultado='CORRETO';if(visual)obs=juntarObs_(obs,'Variação confirmada visualmente.');}}else{resultado=conhecido?'PRODUTO ERRADO':'NÃO ENCONTRADO';obs=juntarObs_(obs,conhecido?'Código pertence a outro produto/variação.':'Código não localizado no cadastro.');}}
-    else resultado=conhecido?'PRODUTO ERRADO':'NÃO ENCONTRADO';
-    const cid='CONF-'+Utilities.getUuid(),cr=nextDataRow_(shC);writeRowByHeaders_(shC,cr,{ConferenciaID:cid,PedidoID:pedidoId,ItemID:item?String(item.ItemID||''):'',ProdutoID:item?String(item.ProdutoID||''):'',CodigoLido:codigo,DataHora:new Date(),Usuario:usuario,Resultado:resultado,Observacao:obs});
+    const ss=getDb_(),shP=requireSheet_(ss,SHEETS.PEDIDOS),shI=requireSheet_(ss,SHEETS.ITENS),shC=requireSheet_(ss,SHEETS.CONFERENCIAS),cat=carregarCatalogo_(ss); const pr=findRowByHeaderValue_(shP,'PedidoID',pedidoId); if(!pr)return {ok:false,erro:'PEDIDO_NAO_ENCONTRADO'};
+    const cid=leituraId?'CONF-'+leituraId:'CONF-'+Utilities.getUuid(), existente=findRowByHeaderValue_(shC,'ConferenciaID',cid);
+    if(existente){const anterior=rowObject_(shC,existente);return {ok:true,duplicada:true,conferenciaId:cid,resultado:String(anterior.Resultado||''),itemId:String(anterior.ItemID||''),pedido:getPedidoBase_(pedidoId,'')};}
+
+    const itens=sheetObjectsWithRows_(shI).filter(function(x){return String(x.data.PedidoID)===pedidoId;});
+    const confs=sheetObjects_(shC).filter(function(x){return String(x.PedidoID)===pedidoId;});
+    let selecionado=null, esperado=null;
+    if(itemId){selecionado=itens.find(function(x){return String(x.data.ItemID)===itemId;})||null;if(!selecionado)return {ok:false,erro:'ITEM_NAO_ENCONTRADO'};esperado=produtoEsperadoDoItem_(selecionado.data,cat);}
+
+    const resolucao=resolverProdutoLido_(cat,codigo,esperado,visual);
+    let resultado='NÃO ENCONTRADO', obs=String(p.observacao||''), atual=null;
+    if(!resolucao.ok){
+      resultado=resolucao.ambiguo?'CÓDIGO AMBÍGUO':'NÃO ENCONTRADO';
+      obs=juntarObs_(obs,resolucao.ambiguo?'EAN compartilhado: use o código interno exclusivo da etiqueta.':'Código não localizado no cadastro.');
+    }else{
+      atual=resolucao.produto;
+      if(!selecionado){selecionado=escolherItemParaProduto_(itens,atual,cat,confs);esperado=selecionado?produtoEsperadoDoItem_(selecionado.data,cat):null;}
+      if(!selecionado||!esperado){
+        resultado='PRODUTO ERRADO';
+        obs=juntarObs_(obs,'Não há item pendente compatível com linha, formato e torra do produto lido.');
+      }else if(!mesmaFamilia_(esperado,atual)){
+        resultado='PRODUTO ERRADO';
+        obs=juntarObs_(obs,'Linha, formato ou torra diferente do item pedido.');
+      }else{
+        const alvo=pesoEmGramas_(esperado.peso)*Number(selecionado.data.QuantidadePedida||0), conferido=gramasConferidasItem_(selecionado.data,confs,cat), pacote=pesoEmGramas_(atual.peso);
+        if(!alvo||!pacote){
+          resultado='PRODUTO ERRADO';
+          obs=juntarObs_(obs,'Peso ausente ou inválido no cadastro do produto.');
+        }else if(conferido+pacote>alvo){
+          resultado='QUANTIDADE EXCEDIDA';
+          obs=juntarObs_(obs,'Este pacote ultrapassa o peso restante do item. Restante: '+Math.max(0,alvo-conferido)+' g.');
+        }else{
+          resultado='CORRETO';
+          obs=juntarObs_(obs,'Produto identificado pelo '+(resolucao.origem==='CODIGO_INTERNO'?'código interno exclusivo':'EAN com confirmação visual')+'.');
+          if(pesoEmGramas_(esperado.peso)!==pacote)obs=juntarObs_(obs,'Substituição por peso: pacote de '+pacote+' g aplicado ao item de '+pesoEmGramas_(esperado.peso)+' g.');
+          obs=juntarObs_(obs,'Progresso após leitura: '+(conferido+pacote)+' de '+alvo+' g.');
+        }
+      }
+    }
+    const cr=nextDataRow_(shC);writeRowByHeaders_(shC,cr,{ConferenciaID:cid,PedidoID:pedidoId,ItemID:selecionado?String(selecionado.data.ItemID||''):'',ProdutoID:atual?String(atual.produtoId||''):'',CodigoLido:codigo,DataHora:new Date(),Usuario:usuario,Resultado:resultado,Observacao:obs});
     const pa=rowObject_(shP,pr);if(!pa.InicioConferencia)setByHeader_(shP,pr,'InicioConferencia',new Date());if(!pa.ConferidoPor)setByHeader_(shP,pr,'ConferidoPor',usuario);else if(usuario&&String(pa.ConferidoPor).indexOf(usuario)<0)setByHeader_(shP,pr,'ConferidoPor',String(pa.ConferidoPor)+', '+usuario);
-    recalcularPedido_(ss,pedidoId);return {ok:true,conferenciaId:cid,resultado:resultado,pedido:getPedidoBase_(pedidoId,'')};
+    recalcularPedido_(ss,pedidoId);return {ok:true,conferenciaId:cid,resultado:resultado,itemId:selecionado?String(selecionado.data.ItemID||''):'',produtoLido:atual?rotuloProduto_(atual):'',pesoLidoGramas:atual?pesoEmGramas_(atual.peso):0,pedido:getPedidoBase_(pedidoId,'')};
   }finally{lock.releaseLock();}
 }
 
 function recalcularPedido_(ss,pedidoId){
-  const shI=requireSheet_(ss,SHEETS.ITENS),shC=requireSheet_(ss,SHEETS.CONFERENCIAS),shP=requireSheet_(ss,SHEETS.PEDIDOS);const itens=sheetObjectsWithRows_(shI).filter(x=>String(x.data.PedidoID)===pedidoId),confs=sheetObjects_(shC).filter(x=>String(x.PedidoID)===pedidoId),corretas=confs.filter(x=>String(x.Resultado).toUpperCase()==='CORRETO'),div=confs.some(x=>['PRODUTO ERRADO','QUANTIDADE EXCEDIDA','NÃO ENCONTRADO'].indexOf(String(x.Resultado).toUpperCase())>=0);let tp=0,tc=0;
-  itens.forEach(function(x){const q=Number(x.data.QuantidadePedida||0),c=corretas.filter(y=>String(y.ItemID)===String(x.data.ItemID)).length,l=Math.min(c,q);tp+=q;tc+=l;setByHeader_(shI,x.row,'QuantidadeConferida',l);setByHeader_(shI,x.row,'StatusItem',l===0?'AGUARDANDO':(l>=q?'CONFERIDO':'PARCIAL'));});
-  const pr=findRowByHeaderValue_(shP,'PedidoID',pedidoId);if(!pr)throw new Error('PEDIDO_NAO_ENCONTRADO');let st='AGUARDANDO';if(div)st='DIVERGÊNCIA';else if(tp>0&&tc>=tp)st='CONFERIDO';else if(tc>0)st='EM CONFERÊNCIA';setByHeader_(shP,pr,'TotalItens',tp);setByHeader_(shP,pr,'TotalConferidos',tc);setByHeader_(shP,pr,'StatusConferencia',st);if(st==='CONFERIDO'){if(!getByHeader_(shP,pr,'FimConferencia'))setByHeader_(shP,pr,'FimConferencia',new Date());}else setByHeader_(shP,pr,'FimConferencia','');
+  const shI=requireSheet_(ss,SHEETS.ITENS),shC=requireSheet_(ss,SHEETS.CONFERENCIAS),shP=requireSheet_(ss,SHEETS.PEDIDOS),cat=carregarCatalogo_(ss);const itens=sheetObjectsWithRows_(shI).filter(x=>String(x.data.PedidoID)===pedidoId),confs=sheetObjects_(shC).filter(x=>String(x.PedidoID)===pedidoId),div=confs.some(x=>['PRODUTO ERRADO','QUANTIDADE EXCEDIDA','NÃO ENCONTRADO'].indexOf(String(x.Resultado).toUpperCase())>=0);let tp=0,tc=0,todosCompletos=itens.length>0;
+  itens.forEach(function(x){const q=Number(x.data.QuantidadePedida||0), esperado=produtoEsperadoDoItem_(x.data,cat), unidade=esperado?pesoEmGramas_(esperado.peso):0, alvo=unidade*q, gramas=gramasConferidasItem_(x.data,confs,cat);let l;if(unidade>0){l=Math.min(q,arredondar_(gramas/unidade,3));}else{const c=confs.filter(y=>String(y.ItemID)===String(x.data.ItemID)&&String(y.Resultado).toUpperCase()==='CORRETO').length;l=Math.min(c,q);}tp+=q;tc+=l;const completo=q>0&&l>=q;todosCompletos=todosCompletos&&completo;setByHeader_(shI,x.row,'QuantidadeConferida',l);setByHeader_(shI,x.row,'StatusItem',l===0?'AGUARDANDO':(completo?'CONFERIDO':'PARCIAL'));});
+  const pr=findRowByHeaderValue_(shP,'PedidoID',pedidoId);if(!pr)throw new Error('PEDIDO_NAO_ENCONTRADO');let st='AGUARDANDO';if(todosCompletos)st='CONFERIDO';else if(div)st='DIVERGÊNCIA';else if(tc>0)st='EM CONFERÊNCIA';setByHeader_(shP,pr,'TotalItens',tp);setByHeader_(shP,pr,'TotalConferidos',arredondar_(tc,3));setByHeader_(shP,pr,'StatusConferencia',st);if(st==='CONFERIDO'){if(!getByHeader_(shP,pr,'FimConferencia'))setByHeader_(shP,pr,'FimConferencia',new Date());}else setByHeader_(shP,pr,'FimConferencia','');
 }
 
 function getPedidoBase_(pedidoId,chave){
-  const ss=getDb_(),shP=requireSheet_(ss,SHEETS.PEDIDOS),shI=requireSheet_(ss,SHEETS.ITENS);let r=pedidoId?findRowByHeaderValue_(shP,'PedidoID',pedidoId):null;if(!r&&chave)r=findRowByHeaderValue_(shP,'ChaveNFe',somenteDigitos_(chave));if(!r)return {ok:false,erro:'PEDIDO_NAO_ENCONTRADO'};const p=rowObject_(shP,r),cat=carregarCatalogo_(ss),itens=sheetObjects_(shI).filter(i=>String(i.PedidoID)===String(p.PedidoID)).map(function(i){return {itemId:String(i.ItemID||''),pedidoId:String(i.PedidoID||''),produtoId:String(i.ProdutoID||''),codigoInterno:String(i.CodigoInterno||''),sku:String(i.SKU||''),produto:String(i.Produto||''),quantidadePedida:Number(i.QuantidadePedida||0),quantidadeConferida:Number(i.QuantidadeConferida||0),status:String(i.StatusItem||'AGUARDANDO'),eansImpressos:eansImpressosDoSku_(cat,String(i.SKU||''))};});return {ok:true,pedidoId:String(p.PedidoID||''),chaveNFe:String(p.ChaveNFe||''),numeroNFe:String(p.NumeroNFe||''),numeroPedido:String(p.NumeroPedido||''),cliente:String(p.Cliente||''),dataEmissao:formatDateIso_(p.DataEmissao),status:String(p.StatusConferencia||'AGUARDANDO'),totalItens:Number(p.TotalItens||0),totalConferidos:Number(p.TotalConferidos||0),inicioConferencia:formatDateTimeIso_(p.InicioConferencia),fimConferencia:formatDateTimeIso_(p.FimConferencia),conferidoPor:String(p.ConferidoPor||''),origem:String(p.Origem||''),itens:itens};
+  const ss=getDb_(),shP=requireSheet_(ss,SHEETS.PEDIDOS),shI=requireSheet_(ss,SHEETS.ITENS),shC=requireSheet_(ss,SHEETS.CONFERENCIAS);let r=pedidoId?findRowByHeaderValue_(shP,'PedidoID',pedidoId):null;if(!r&&chave)r=findRowByHeaderValue_(shP,'ChaveNFe',somenteDigitos_(chave));if(!r)return {ok:false,erro:'PEDIDO_NAO_ENCONTRADO'};const p=rowObject_(shP,r),cat=carregarCatalogo_(ss),confs=sheetObjects_(shC).filter(c=>String(c.PedidoID)===String(p.PedidoID)),itens=sheetObjects_(shI).filter(i=>String(i.PedidoID)===String(p.PedidoID)).map(function(i){const esperado=produtoEsperadoDoItem_(i,cat),unidade=esperado?pesoEmGramas_(esperado.peso):0,pedida=unidade*Number(i.QuantidadePedida||0),conferida=gramasConferidasItem_(i,confs,cat);return {itemId:String(i.ItemID||''),pedidoId:String(i.PedidoID||''),produtoId:String(i.ProdutoID||''),codigoInterno:String(i.CodigoInterno||''),sku:String(i.SKU||''),produto:String(i.Produto||''),quantidadePedida:Number(i.QuantidadePedida||0),quantidadeConferida:Number(i.QuantidadeConferida||0),pesoUnitarioGramas:unidade,gramasPedidas:pedida,gramasConferidas:Math.min(conferida,pedida||conferida),gramasFaltantes:Math.max(0,pedida-conferida),status:String(i.StatusItem||'AGUARDANDO'),eansImpressos:eansImpressosDoSku_(cat,String(i.SKU||''))};});return {ok:true,pedidoId:String(p.PedidoID||''),chaveNFe:String(p.ChaveNFe||''),numeroNFe:String(p.NumeroNFe||''),numeroPedido:String(p.NumeroPedido||''),cliente:String(p.Cliente||''),dataEmissao:formatDateIso_(p.DataEmissao),status:String(p.StatusConferencia||'AGUARDANDO'),totalItens:Number(p.TotalItens||0),totalConferidos:Number(p.TotalConferidos||0),inicioConferencia:formatDateTimeIso_(p.InicioConferencia),fimConferencia:formatDateTimeIso_(p.FimConferencia),conferidoPor:String(p.ConferidoPor||''),origem:String(p.Origem||''),itens:itens};
 }
 
 function dashboard_(){const ss=getDb_(),pedidos=sheetObjects_(requireSheet_(ss,SHEETS.PEDIDOS)).filter(p=>String(p.Origem||'').indexOf('TESTE')<0).slice(-100).reverse().map(p=>({pedidoId:String(p.PedidoID||''),numeroPedido:String(p.NumeroPedido||''),numeroNFe:String(p.NumeroNFe||''),cliente:String(p.Cliente||''),status:String(p.StatusConferencia||'AGUARDANDO'),totalItens:Number(p.TotalItens||0),totalConferidos:Number(p.TotalConferidos||0),inicio:formatDateTimeIso_(p.InicioConferencia),fim:formatDateTimeIso_(p.FimConferencia),conferidoPor:String(p.ConferidoPor||'')}));const c={'AGUARDANDO':0,'EM CONFERÊNCIA':0,'CONFERIDO':0,'DIVERGÊNCIA':0};pedidos.forEach(p=>{if(c[p.status]!==undefined)c[p.status]++;});return {ok:true,contagens:c,pedidos:pedidos};}
@@ -131,6 +165,38 @@ function eansImpressosDoSku_(cat,sku){return cat.codigos.filter(c=>normalizar_(c
 function codigoServeParaSku_(ss,codigo,sku){codigo=String(codigo||'').trim();if(!codigo||!sku)return false;if(codigo===sku)return true;const cat=carregarCatalogo_(ss),p=cat.produtos.find(x=>x.sku===sku);if(p&&codigo===p.codigoInterno)return true;return eansImpressosDoSku_(cat,sku).indexOf(somenteDigitos_(codigo))>=0;}
 function localizarCodigo_(ss,codigo){codigo=String(codigo||'').trim();const cat=carregarCatalogo_(ss);if(cat.produtos.some(p=>p.sku===codigo||p.codigoInterno===codigo))return true;const d=somenteDigitos_(codigo);return cat.codigos.some(c=>c.codigo===d);}
 function contarCorretas_(sh,ped,item){return sheetObjects_(sh).filter(c=>String(c.PedidoID)===ped&&String(c.ItemID)===item&&String(c.Resultado).toUpperCase()==='CORRETO').length;}
+function pesoEmGramas_(peso){const s=normalizar_(peso).replace(',','.');const m=s.match(/([0-9]+(?:\.[0-9]+)?)/);if(!m)return 0;const n=Number(m[1]);if(!isFinite(n)||n<=0)return 0;return Math.round(s.indexOf('kg')>=0?n*1000:n);}
+function arredondar_(n,casas){const f=Math.pow(10,casas||0);return Math.round((Number(n)||0)*f)/f;}
+function produtoEsperadoDoItem_(item,cat){return cat.produtos.find(p=>p.produtoId===String(item.ProdutoID||''))||cat.produtos.find(p=>p.sku===String(item.SKU||''))||cat.produtos.find(p=>p.codigoInterno===String(item.CodigoInterno||''))||null;}
+function rotuloProduto_(p){return [p.produto,p.formato,p.peso,p.torra].filter(Boolean).join(' | ');}
+function mesmaFamilia_(a,b){return !!a&&!!b&&normalizar_(a.linha)===normalizar_(b.linha)&&normalizar_(a.formato)===normalizar_(b.formato)&&normalizar_(a.torra)===normalizar_(b.torra);}
+function resolverProdutoLido_(cat,codigo,esperado,visual){
+  const raw=String(codigo||'').trim();if(!raw)return {ok:false,ambiguo:false};
+  const internos=cat.produtos.filter(p=>p.codigoInterno===raw||p.sku===raw);
+  if(internos.length===1)return {ok:true,produto:internos[0],origem:'CODIGO_INTERNO'};
+  if(internos.length>1)return {ok:false,ambiguo:true};
+  const digitos=somenteDigitos_(raw);if(digitos.length<8)return {ok:false,ambiguo:false};
+  const entradas=cat.codigos.filter(c=>c.codigo===digitos);if(!entradas.length)return {ok:false,ambiguo:false};
+  const skus=[];entradas.forEach(c=>c.skus.forEach(s=>{if(skus.indexOf(s)<0)skus.push(s);}));
+  if(esperado&&visual&&skus.indexOf(esperado.sku)>=0)return {ok:true,produto:esperado,origem:'EAN_VISUAL'};
+  const produtos=cat.produtos.filter(p=>skus.indexOf(p.sku)>=0);
+  if(produtos.length===1)return {ok:true,produto:produtos[0],origem:'EAN_UNICO'};
+  return {ok:false,ambiguo:true};
+}
+function produtoDaConferencia_(conf,item,cat){
+  const esperado=produtoEsperadoDoItem_(item,cat),r=resolverProdutoLido_(cat,String(conf.CodigoLido||''),esperado,false);
+  if(r.ok)return r.produto;
+  return cat.produtos.find(p=>p.produtoId===String(conf.ProdutoID||''))||esperado;
+}
+function gramasConferidasItem_(item,confs,cat){return confs.filter(c=>String(c.ItemID)===String(item.ItemID)&&String(c.Resultado).toUpperCase()==='CORRETO').reduce(function(total,c){const p=produtoDaConferencia_(c,item,cat);return total+(p?pesoEmGramas_(p.peso):0);},0);}
+function escolherItemParaProduto_(itens,produto,cat,confs){
+  const familia=itens.filter(function(x){return mesmaFamilia_(produtoEsperadoDoItem_(x.data,cat),produto);});
+  const candidatos=familia.filter(function(x){const esperado=produtoEsperadoDoItem_(x.data,cat),alvo=pesoEmGramas_(esperado.peso)*Number(x.data.QuantidadePedida||0),feito=gramasConferidasItem_(x.data,confs,cat);return alvo>feito;});
+  const exato=candidatos.find(function(x){const e=produtoEsperadoDoItem_(x.data,cat);return e&&e.produtoId===produto.produtoId;});
+  if(exato)return exato;
+  const cabe=candidatos.find(function(x){const e=produtoEsperadoDoItem_(x.data,cat),alvo=pesoEmGramas_(e.peso)*Number(x.data.QuantidadePedida||0),feito=gramasConferidasItem_(x.data,confs,cat);return pesoEmGramas_(produto.peso)<=alvo-feito;});
+  return cabe||candidatos[0]||familia[0]||null;
+}
 function numeroNfeDaChave_(chave){const n=parseInt(chave.substring(25,34),10);if(!isFinite(n))throw new Error('NUMERO_NFE_INVALIDO_NA_CHAVE');return n;}
 
 function olistGet_(path,params){

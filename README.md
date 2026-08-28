@@ -12,8 +12,10 @@ O sistema foi desenhado para o cenário real em que alguns EANs comerciais são 
 
 - DANFE: leitura por câmera de chave NF-e com 44 dígitos.
 - Produto: leitura do EAN comercial já impresso na embalagem.
-- EAN compartilhado: o sistema não adivinha a torra/formato; mostra somente as variações pendentes compatíveis com aquele pedido.
-- Quantidade: após atingir a quantidade pedida, novas leituras do mesmo item são bloqueadas.
+- EAN compartilhado: o sistema não adivinha a torra/formato; pede o código interno exclusivo ou confirmação visual quando se trata do tamanho exato pedido.
+- Peso: um item de 1 kg pode ser completado por `1×1 kg`, `2×500 g`, `4×250 g` ou outra combinação exata.
+- Compatibilidade: a troca de tamanho só passa quando linha, formato e torra são iguais.
+- Limite: um pacote que ultrapassa o peso restante é bloqueado.
 - Produto fora do pedido: leitura é rejeitada.
 - Prevenção contra o mesmo pacote ser lido várias vezes: processo físico `NÃO CONFERIDO -> BEEP -> CONFERIDO`, com uma leitura por vez.
 
@@ -41,6 +43,8 @@ Este repositório público contém somente código e cenários fictícios. Dados
 - [x] Cenário com duas torras usando o mesmo EAN
 - [x] Bloqueio de quantidade excedida
 - [x] Rejeição de produto fora do pedido
+- [x] Substituição de tamanho por peso acumulado
+- [x] Validação obrigatória de linha, formato e torra
 - [ ] Publicação do GitHub Pages
 - [ ] Backend conectado à planilha
 - [ ] Importação automática de novos pedidos
